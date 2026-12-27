@@ -20,6 +20,7 @@ struct PlaylistsView: View {
                             List {
                                 NavigationLink("Canali in diretta") { ChannelsLoader(source: s, movies: false, play: play) }
                                 NavigationLink("Film") { ChannelsLoader(source: s, movies: true, play: play) }
+                                NavigationLink("Serie TV") { SeriesCategories(source: s, play: play) }
                             }
                             .navigationTitle(s.name)
                         } else {
@@ -177,5 +178,98 @@ struct ChannelList: View {
         }
         .searchable(text: $search, prompt: "Cerca...")
         .navigationTitle(title)
+    }
+}
+
+struct SeriesCategories: View {
+    @EnvironmentObject var store: PlaylistStore
+    let source: PlaylistSource
+    let play: (Channel) -> Void
+    @State private var series: [Series]?
+    @State private var note: String?
+    @State private var search = ""
+
+    var body: some View {
+        Group {
+            if let series {
+                let names = Array(Set(series.map(\.group))).sorted()
+                List {
+                    if search.isEmpty {
+                        ForEach(names, id: \.self) { name in
+                            NavigationLink(name) {
+                                SeriesList(title: name, source: source,
+                                           series: series.filter { $0.group == name }, play: play)
+                            }
+                        }
+                    } else {
+                        // La ricerca trova una serie in qualsiasi categoria
+                        ForEach(series.filter { $0.name.localizedCaseInsensitiveContains(search) }) { item in
+                            NavigationLink(item.name) { EpisodesLoader(source: source, series: item, play: play) }
+                        }
+                    }
+                }
+                .searchable(text: $search, prompt: "Cerca una serie...")
+            } else if let note {
+                Text(note).padding()
+            } else {
+                ProgressView("Caricamento...")
+            }
+        }
+        .navigationTitle("Serie TV")
+        .task {
+            guard series == nil else { return }
+            do {
+                let list = try await store.series(source)
+                if list.isEmpty { note = "Nessuna serie trovata" } else { series = list }
+            } catch {
+                note = "Errore di caricamento: \(error.localizedDescription)"
+            }
+        }
+    }
+}
+
+struct SeriesList: View {
+    let title: String
+    let source: PlaylistSource
+    let series: [Series]
+    let play: (Channel) -> Void
+    @State private var search = ""
+
+    var body: some View {
+        List(series.filter { search.isEmpty || $0.name.localizedCaseInsensitiveContains(search) }) { item in
+            NavigationLink(item.name) { EpisodesLoader(source: source, series: item, play: play) }
+        }
+        .searchable(text: $search, prompt: "Cerca...")
+        .navigationTitle(title)
+    }
+}
+
+struct EpisodesLoader: View {
+    @EnvironmentObject var store: PlaylistStore
+    let source: PlaylistSource
+    let series: Series
+    let play: (Channel) -> Void
+    @State private var episodes: [Channel]?
+    @State private var note: String?
+
+    var body: some View {
+        Group {
+            if let episodes {
+                CategoryList(title: series.name, channels: episodes, play: play)
+            } else if let note {
+                Text(note).padding()
+            } else {
+                ProgressView("Caricamento...")
+            }
+        }
+        .task {
+            guard episodes == nil else { return }
+            do {
+                let list = try await store.episodes(source, of: series)
+                if list.isEmpty { note = "Nessun episodio trovato" } else { episodes = list }
+            } catch {
+                note = "Errore di caricamento: \(error.localizedDescription)"
+            }
+        }
     }
 }

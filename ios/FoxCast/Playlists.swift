@@ -25,6 +25,12 @@ struct PlaylistSource: Codable, Identifiable, Hashable {
     var xtream = false
 }
 
+struct Series: Identifiable, Hashable {
+    let id: String
+    let name: String
+    let group: String
+}
+
 struct LoadError: LocalizedError {
     let errorDescription: String?
 }
@@ -142,6 +148,60 @@ final class PlaylistStore: ObservableObject {
             let path = movies ? "movie/\(user)/\(pass)/\(id).\(ext.isEmpty ? "mp4" : ext)" : "live/\(user)/\(pass)/\(id).ts"
             return Channel(name: text(item["name"]), group: groups[text(item["category_id"])] ?? "Senza categoria",
                            url: "\(s.url)/\(path)")
+        }
+    }
+
+    // MARK: - Serie TV (solo account Xtream)
+
+    private func api(_ s: PlaylistSource, _ action: String) async throws -> Any {
+        let user = CastServer.encode(s.user), pass = CastServer.encode(s.pass)
+        do {
+            let data = try await get("\(s.url)/player_api.php?username=\(user)&password=\(pass)&action=\(action)")
+            return try JSONSerialization.jsonObject(with: data)
+        } catch let error as LoadError {
+            throw error
+        } catch {
+            // L'errore di sistema puo' contenere il link con le credenziali
+            throw LoadError(errorDescription: "Server non raggiungibile o risposta non valida")
+        }
+    }
+
+    private nonisolated static func text(_ v: Any?) -> String {
+        (v as? String) ?? (v as? NSNumber)?.stringValue ?? ""
+    }
+
+    func series(_ s: PlaylistSource) async throws -> [Series] {
+        var groups: [String: String] = [:]
+        for c in try await api(s, "get_series_categories") as? [[String: Any]] ?? [] {
+            groups[Self.text(c["category_id"])] = Self.text(c["category_name"])
+        }
+        let items = try await api(s, "get_series") as? [[String: Any]] ?? []
+        return items.map { item in
+            Series(id: Self.text(item["series_id"]), name: Self.text(item["name"]),
+                   group: groups[Self.text(item["category_id"])] ?? "Senza categoria")
+        }
+    }
+
+    /// Episodi di una serie, raggruppati per stagione.
+    func episodes(_ s: PlaylistSource, of series: Series) async throws -> [Channel] {
+        let info = try await api(s, "get_series_info&series_id=\(CastServer.encode(series.id))") as? [String: Any]
+        // Secondo il server le stagioni arrivano come dizionario oppure come elenco
+        var seasons: [[[String: Any]]] = []
+        if let map = info?["episodes"] as? [String: [[String: Any]]] {
+            seasons = map.sorted { (Int($0.key) ?? 0) < (Int($1.key) ?? 0) }.map(\.value)
+        } else if let list = info?["episodes"] as? [[[String: Any]]] {
+            seasons = list
+        }
+        let user = CastServer.encode(s.user), pass = CastServer.encode(s.pass)
+        return seasons.flatMap { season in
+            season.map { e in
+                let number = Self.text(e["season"])
+                let ext = Self.text(e["container_extension"])
+                let title = Self.text(e["title"])
+                return Channel(name: title.isEmpty ? "Episodio \(Self.text(e["episode_num"]))" : title,
+                               group: number.isEmpty ? "Episodi" : "Stagione \(number)",
+                               url: "\(s.url)/series/\(user)/\(pass)/\(Self.text(e["id"])).\(ext.isEmpty ? "mp4" : ext)")
+            }
         }
     }
 
