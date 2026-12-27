@@ -1,0 +1,204 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>FoxCast - Collega TV</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      background: #0b0d12;
+      color: #f3f4f6;
+      font-family: system-ui, -apple-system, sans-serif;
+      display: grid;
+      place-items: center;
+      padding: 24px;
+    }
+    .card {
+      background: #141821;
+      border: 1px solid #262c3a;
+      border-radius: 20px;
+      padding: 36px 40px;
+      text-align: center;
+      max-width: 480px;
+      width: 100%;
+      box-shadow: 0 20px 50px rgba(0, 0, 0, 0.45);
+    }
+    h1 {
+      color: #f59e0b;
+      margin: 0 0 8px;
+      font-size: 2rem;
+    }
+    p {
+      opacity: 0.78;
+      margin: 0 0 24px;
+      line-height: 1.4;
+    }
+    #code {
+      font-size: 3.4rem;
+      font-weight: 800;
+      letter-spacing: 0.25em;
+      padding: 16px 20px;
+      background: #0b0d12;
+      border: 2px dashed #f59e0b;
+      border-radius: 14px;
+      margin: 0 0 20px;
+      color: #fff;
+      padding-left: calc(20px + 0.25em);
+    }
+    #status {
+      font-size: 0.95rem;
+      color: #93c5fd;
+      min-height: 1.4em;
+      margin-bottom: 20px;
+      word-break: break-word;
+    }
+    .actions {
+      display: flex;
+      gap: 10px;
+      justify-content: center;
+      flex-wrap: wrap;
+    }
+    button {
+      border: 2px solid transparent;
+      border-radius: 10px;
+      padding: 11px 18px;
+      font-size: 0.95rem;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    button:hover,
+    button:focus {
+      border-color: #fff;
+      outline: none;
+    }
+    #btnReconnect {
+      background: #f59e0b;
+      color: #111827;
+      display: none;
+    }
+    #btnNewCode {
+      background: #262c3a;
+      color: #f3f4f6;
+    }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>FoxCast</h1>
+    <p>Apri l'app sul telefono, tocca <strong>Connetti TV</strong> e inserisci questo codice:</p>
+    <div id="code">----</div>
+    <div id="status">In attesa di collegamento...</div>
+    <div class="actions">
+      <button id="btnReconnect" type="button">Riconnetti</button>
+      <button id="btnNewCode" type="button">Nuovo codice</button>
+    </div>
+  </div>
+
+  <script>
+    const CODE_KEY = "foxcast_pair_code";
+    const LAST_URL_KEY = "foxcast_last_server_url";
+
+    const codeEl = document.getElementById("code");
+    const statusEl = document.getElementById("status");
+    const btnReconnect = document.getElementById("btnReconnect");
+    const btnNewCode = document.getElementById("btnNewCode");
+
+    let eventSource = null;
+
+    function generateCode() {
+      return String(Math.floor(1000 + Math.random() * 9000));
+    }
+
+    function getOrCreateCode() {
+      let code = localStorage.getItem(CODE_KEY);
+      if (!code || !/^\d{4}$/.test(code)) {
+        code = generateCode();
+        localStorage.setItem(CODE_KEY, code);
+      }
+      return code;
+    }
+
+    function updateReconnectButton() {
+      const lastUrl = localStorage.getItem(LAST_URL_KEY);
+      if (lastUrl && /^https?:\/\//i.test(lastUrl)) {
+        const cleanLabel = lastUrl.replace(/^https?:\/\//i, "").split("&")[0];
+        btnReconnect.style.display = "inline-block";
+        btnReconnect.textContent = "Riconnetti (" + cleanLabel + ")";
+      } else {
+        btnReconnect.style.display = "none";
+      }
+    }
+
+    function buildTargetUrl(rawUrl) {
+      const urlObj = new URL(rawUrl);
+      const returnPage = window.location.href.split("#")[0].split("?")[0];
+      urlObj.searchParams.set("return", returnPage);
+      return urlObj.toString();
+    }
+
+    function connectToServer(url) {
+      const cleanUrl = (url || "").trim();
+      if (!/^https?:\/\//i.test(cleanUrl)) return;
+
+      let targetUrl = cleanUrl;
+      try {
+        targetUrl = buildTargetUrl(cleanUrl);
+      } catch (_) {}
+
+      localStorage.setItem(LAST_URL_KEY, cleanUrl);
+      statusEl.textContent = "Collegamento a " + cleanUrl + "...";
+      if (eventSource) {
+        eventSource.close();
+        eventSource = null;
+      }
+      window.location.href = targetUrl;
+    }
+
+    function startListening(code) {
+      if (eventSource) {
+        eventSource.close();
+        eventSource = null;
+      }
+
+      codeEl.textContent = code;
+      statusEl.textContent = "In attesa di collegamento...";
+      updateReconnectButton();
+
+      const topicUrl = `https://ntfy.sh/foxcast-pair-${code}/sse`;
+      eventSource = new EventSource(topicUrl);
+
+      eventSource.onmessage = (event) => {
+        try {
+          const payload = JSON.parse(event.data);
+          if (payload.event === "message" && payload.message) {
+            connectToServer(payload.message);
+          }
+        } catch (_) {}
+      };
+
+      eventSource.onerror = () => {
+        statusEl.textContent = "Connessione persa, riprovo...";
+      };
+    }
+
+    btnReconnect.addEventListener("click", () => {
+      const lastUrl = localStorage.getItem(LAST_URL_KEY);
+      if (lastUrl) connectToServer(lastUrl);
+    });
+
+    btnNewCode.addEventListener("click", () => {
+      const freshCode = generateCode();
+      localStorage.setItem(CODE_KEY, freshCode);
+      localStorage.removeItem(LAST_URL_KEY);
+      startListening(freshCode);
+    });
+
+    window.addEventListener("pageshow", () => {
+      startListening(getOrCreateCode());
+    });
+  </script>
+</body>
+</html>
