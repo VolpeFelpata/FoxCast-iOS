@@ -1,0 +1,38 @@
+name: Build FoxCast iOS
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Genera le regole adblock (motore Brave)
+        run: ios/adblock/build-rules.sh
+
+      - name: Genera il progetto Xcode
+        run: |
+          brew install xcodegen
+          cd ios && xcodegen generate
+
+      - name: Compila senza firma
+        run: |
+          cd ios
+          xcodebuild -project FoxCast.xcodeproj -scheme FoxCast -configuration Release \
+            -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build \
+            CURRENT_PROJECT_VERSION=${{ github.run_number }} \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build
+
+      - name: Crea l'IPA
+        run: |
+          cd ios
+          mkdir Payload
+          cp -R build/Build/Products/Release-iphoneos/FoxCast.app Payload/
+          zip -qry FoxCast.ipa Payload
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: FoxCast-ios-ipa
+          path: ios/FoxCast.ipa
