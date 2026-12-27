@@ -54,6 +54,9 @@ final class CastServer {
     private var sessions: [String: DeviceSession] = [:]
     private var activeId = "default"
     private var proxies: [ObjectIdentifier: ProxyStream] = [:]
+    // Copia dello stato per l'interfaccia: il thread principale non deve mai aspettare la rete
+    private let lock = NSLock()
+    private var published = PlaybackSnapshot()
     private let receiverHtml: String
     var onError: ((String) -> Void)?
 
@@ -108,7 +111,10 @@ final class CastServer {
     }
 
     private func withActive(_ body: @escaping (DeviceSession) -> Void) {
-        queue.async { body(self.session(self.activeId)) }
+        queue.async {
+            body(self.session(self.activeId))
+            self.publish()
+        }
     }
 
     func selectDevice(_ code: String) {
@@ -116,16 +122,25 @@ final class CastServer {
             guard !code.isEmpty else { return }
             _ = self.session(code)
             self.activeId = code
+            self.publish()
         }
     }
 
     func snapshot() -> PlaybackSnapshot {
-        queue.sync {
-            let s = session(activeId)
-            return PlaybackSnapshot(currentTime: s.currentTime, duration: s.duration, isPaused: s.isPaused,
+        lock.lock()
+        defer { lock.unlock() }
+        return published
+    }
+
+    /// Da chiamare su `queue` dopo ogni modifica allo stato.
+    private func publish() {
+        let s = session(activeId)
+        let copy = PlaybackSnapshot(currentTime: s.currentTime, duration: s.duration, isPaused: s.isPaused,
                                     isStopped: s.isStopped, volume: s.volume, subOffset: s.subOffset,
                                     audioTracks: s.audioTracks, subTracks: s.subTracks)
-        }
+        lock.lock()
+        published = copy
+        lock.unlock()
     }
 
     func cast(_ media: SniffedMedia) {
@@ -320,6 +335,7 @@ final class CastServer {
                 s.audioTracks = Self.tracks(o["audio"])
                 s.subTracks = Self.tracks(o["subs"])
             }
+            publish()
             Self.reply(c, type: json, body: Data(#"{"ok":true}"#.utf8))
         case "/proxy":
             guard let target = r.query["url"], let url = Self.remoteURL(target) else {
@@ -331,10 +347,12 @@ final class CastServer {
             request.setValue("*/*", forHTTPHeaderField: "Accept")
             request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
             if let range = r.headers["range"] { request.setValue(range, forHTTPHeaderField: "Range") }
-            let proxy = ProxyStream(connection: c, deviceId: s.id, target: target, queue: queue)
+            // Ogni flusso ha la propria coda: un video pesante non rallenta i comandi
+            let proxy = ProxyStream(connection: c, deviceId: s.id, target: target,
+                                    queue: DispatchQueue(label: "foxcast.proxy"))
             let key = ObjectIdentifier(proxy)
             proxies[key] = proxy
-            proxy.onFinish = { [weak self] in self?.proxies[key] = nil }
+            proxy.onFinish = { [weak self] in self?.queue.async { self?.proxies[key] = nil } }
             proxy.start(request)
         default:
             Self.reply(c, 404, type: "text/plain", body: Data("404".utf8))
@@ -407,7 +425,7 @@ final class ProxyStream: NSObject, URLSessionDataDelegate {
         task = session?.dataTask(with: request)
         connection.stateUpdateHandler = { [weak self] state in
             switch state {
-            case .failed, .cancelled: self?.close()
+            case .failed, .cancelled: self?.queue.async { self?.close() }
             default: break
             }
         }
@@ -468,14 +486,17 @@ final class ProxyStream: NSObject, URLSessionDataDelegate {
             task?.suspend()
         }
         connection.send(content: data, completion: .contentProcessed { [weak self] error in
-            guard let self else { return }
-            if error != nil { self.close(); return }
-            self.pending -= data.count
-            if self.suspended && self.pending < self.highWater / 2 {
-                self.suspended = false
-                self.task?.resume()
-            }
+            self?.queue.async { self?.sent(data.count, failed: error != nil) }
         })
+    }
+
+    private func sent(_ count: Int, failed: Bool) {
+        if failed { close(); return }
+        pending -= count
+        if suspended && pending < highWater / 2 {
+            suspended = false
+            task?.resume()
+        }
     }
 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
@@ -519,7 +540,7 @@ final class ProxyStream: NSObject, URLSessionDataDelegate {
         }
         // Fine dello streaming: chiude dopo aver svuotato la coda di invio
         connection.send(content: nil, contentContext: .finalMessage, isComplete: true,
-                        completion: .contentProcessed { [weak self] _ in self?.close() })
+                        completion: .contentProcessed { [weak self] _ in self?.queue.async { self?.close() } })
     }
 
     private func rewrite(_ content: String, base: URL) -> String {

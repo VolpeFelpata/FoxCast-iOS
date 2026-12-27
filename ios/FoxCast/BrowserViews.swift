@@ -18,6 +18,8 @@ struct RootView: View {
             if let tab = model.active {
                 TabScreen(tab: tab, panel: $panel, askCode: $askCode).id(tab.id)
             }
+            // Sopra il browser, con sfondo pieno (come la schermata Android)
+            if model.showRemote { RemoteView() }
             if let text = model.message {
                 Text(text).font(.footnote).padding(10)
                     .background(.ultraThinMaterial, in: Capsule())
@@ -36,7 +38,6 @@ struct RootView: View {
             .environmentObject(model)
             .environmentObject(playlists)
         }
-        .fullScreenCover(isPresented: $model.showRemote) { RemoteView().environmentObject(model) }
         .alert("Connetti TV", isPresented: $askCode) {
             TextField("Es. 4829", text: $codeInput).keyboardType(.numberPad)
             Button("Collega") { model.pair(codeInput); codeInput = "" }

@@ -100,12 +100,15 @@ struct RemoteView: View {
             }
             .buttonStyle(.bordered)
             Button(role: .destructive) { model.stopCast() } label: {
-                Text("■ Stop video").bold().frame(maxWidth: .infinity)
+                Text("■ Stop video").bold().foregroundStyle(.white).frame(maxWidth: .infinity)
             }
             .buttonStyle(.borderedProminent)
+            .tint(.red)
             Spacer()
         }
         .padding(20)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Color(red: 0.04, green: 0.06, blue: 0.1).ignoresSafeArea())
         .fileImporter(isPresented: $importing, allowedContentTypes: [.data]) { result in
             guard case .success(let url) = result else { return }
             let access = url.startAccessingSecurityScopedResource()
@@ -117,15 +120,12 @@ struct RemoteView: View {
                 model.toast("Nessun file .srt/.vtt valido trovato.")
             }
         }
-        .overlay(alignment: .top) {
-            if let text = model.message {
-                Text(text).font(.footnote).padding(10).background(.ultraThinMaterial, in: Capsule()).padding(.top, 60)
-            }
-        }
     }
 
     private func big(_ label: String, _ action: @escaping () -> Void) -> some View {
-        Button(action: action) { Text(label).bold().frame(maxWidth: .infinity).padding(.vertical, 8) }
+        Button(action: action) {
+            Text(label).bold().foregroundStyle(.black).frame(maxWidth: .infinity).padding(.vertical, 8)
+        }
             .buttonStyle(.borderedProminent)
     }
 
