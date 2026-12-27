@@ -10,7 +10,7 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Genera le regole adblock (motore Brave)
-        run: ios/adblock/build-rules.sh
+         run: bash ios/adblock/build-rules.sh
 
       - name: Genera il progetto Xcode
         run: |
